@@ -1,0 +1,69 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isOwner(uid) {
+      return isSignedIn() && request.auth.uid == uid;
+    }
+
+    function isAdmin() {
+      return isSignedIn() &&
+        get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role == 'admin';
+    }
+
+    // Collection users/{uid}
+    match /users/{uid} {
+      allow read: if isOwner(uid) || isAdmin();
+
+      // Pengguna baru hanya boleh mendaftar dengan role 'participant'
+      allow create: if isOwner(uid)
+        && request.resource.data.uid == uid
+        && request.resource.data.role == 'participant';
+
+      // Pengguna tidak boleh mengubah role, email, atau uid miliknya sendiri
+      allow update: if isOwner(uid)
+        && request.resource.data.uid == resource.data.uid
+        && request.resource.data.role == resource.data.role
+        && request.resource.data.email == resource.data.email;
+
+      allow delete: if false;
+    }
+
+    // Collection attendance_sessions/{sessionId}
+    match /attendance_sessions/{sessionId} {
+      // Participant hanya boleh melihat sesi yang sudah dipublikasikan
+      allow read: if isAdmin() || (isSignedIn() && resource.data.status == 'published');
+      allow create, update, delete: if isAdmin();
+    }
+
+    // Collection attendance_records/{sessionId_uid}
+    match /attendance_records/{recordId} {
+      allow read: if isAdmin() || (isSignedIn() && resource.data.participantUid == request.auth.uid);
+
+      // Check-in: 1 dokumen per sesi per peserta, memakai server timestamp, sesi harus published
+      allow create: if isSignedIn()
+        && request.resource.data.participantUid == request.auth.uid
+        && recordId == request.resource.data.sessionId + '_' + request.auth.uid
+        && request.resource.data.checkInAt == request.time
+        && request.resource.data.checkOutAt == null
+        && exists(/databases/$(database)/documents/attendance_sessions/$(request.resource.data.sessionId))
+        && get(/databases/$(database)/documents/attendance_sessions/$(request.resource.data.sessionId)).data.status == 'published';
+
+      // Check-out: hanya pemilik, hanya jika belum check-out, data check-in tidak boleh diubah
+      allow update: if isSignedIn()
+        && resource.data.participantUid == request.auth.uid
+        && request.resource.data.participantUid == resource.data.participantUid
+        && request.resource.data.sessionId == resource.data.sessionId
+        && request.resource.data.checkInAt == resource.data.checkInAt
+        && request.resource.data.checkInStatus == resource.data.checkInStatus
+        && resource.data.checkOutAt == null
+        && request.resource.data.checkOutAt == request.time;
+
+      allow delete: if false;
+    }
+  }
+}
